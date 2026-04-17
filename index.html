@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoiceCraft - Free Text to Speech</title>
+    <style>
+        :root {
+            --bg: #0d0d14;
+            --surface: #1c1c28;
+            --surface2: #252536;
+            --border: #2e2e45;
+            --accent: #7c6af7;
+            --accent-light: #a78bfa;
+            --text: #f0f0ff;
+            --muted: #8888a8;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --error: #ef4444;
+            --radius: 8px;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background-color: var(--bg);
+            color: var(--text);
+            font-family: system-ui, -apple-system, sans-serif;
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 780px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        header {
+            text-align: left;
+            margin-bottom: 32px;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+
+        .subtitle {
+            color: var(--muted);
+            font-size: 1.1rem;
+        }
+
+        .engine-switcher {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }
+
+        .engine-button {
+            flex: 1;
+            min-width: 120px;
+            padding: 12px 20px;
+            border: 2px solid var(--accent);
+            background-color: transparent;
+            color: var(--accent);
+            border-radius: var(--radius);
+            font-size: 1rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 150ms ease;
+        }
+
+        .engine-button.active {
+            background-color: var(--accent);
+            color: white;
+            border-color: var(--accent);
+        }
+
+        .engine-button:hover {
+            background-color: var(--accent);
+            color: white;
+        }
+
+        .engine-description {
+            color: var(--muted);
+            font-size: 0.9rem;
+            margin-top: 8px;
+            text-align: center;
+        }
+
+        #kokoro-banner {
+            background-color: #78350f;
+            color: #fbbf24;
+            padding: 12px;
+            border-radius: var(--radius);
+            margin-bottom: 24px;
+            display: none;
+            font-weight: 500;
+        }
+
+        .controls-row {
+            display: grid;
+            grid-template-columns: 1fr auto auto;
+            gap: 16px;
+            align-items: center;
+            margin-bottom: 24px;
+        }
+
+        .control-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .control-group label {
+            font-size: 0.9rem;
+            color: var(--muted);
+            margin-bottom: 8px;
+            font-weight: 500;
+        }
+
+        select, input[type="range"] {
+            background-color: var(--surface2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: var(--radius);
+            padding: 10px;
+            width: 100%;
+            font-size: 1rem;
+        }
+
+        input[type="range"] {
+            cursor: pointer;
+        }
+
+        .speed-value {
+            margin-left: 12px;
+            color: var(--accent);
+            font-weight: 600;
+        }
+
+        #text-input {
+            background-color: var(--surface2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: var(--radius);
+            padding: 16px;
+            font-family: inherit;
+            font-size: 1rem;
+            resize: vertical;
+            min-height: 220px;
+            width: 100%;
+            margin-bottom: 12px;
+        }
+
+        #text-input::placeholder {
+            color: var(--muted);
+        }
+
+        #char-counter {
+            color: var(--muted);
+            font-size: 0.9rem;
+        }
+
+        .generate-btn {
+            background-color: var(--accent);
+            color: white;
+            border: none;
+            border-radius: var(--radius);
+            padding: 14px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            width: 100%;
+            transition: all 150ms ease;
+            margin-bottom: 8px;
+        }
+
+        .generate-btn:hover:not(:disabled) {
+            background-color: var(--accent-light);
+            transform: translateY(-1px);
+        }
+
+        .generate-btn:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        .muted-text {
+            color: var(--muted);
+            font-size: 0.9rem;
+            text-align: center;
+        }
+
+        .batch-section {
+            margin-top: 32px;
+            padding-top: 24px;
+            border-top: 1px solid var(--border);
+        }
+
+        .batch-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
+        h3 {
+            font-size: 1.5rem;
+            font-weight: 600;
+        }
+
+        .batch-count {
+            background-color: var(--surface2);
+            color: var(--muted);
+            padding: 4px 12px;
+            border-radius: var(--radius);
+            font-size: 0.9rem;
+        }
+
+        #empty-state {
+            text-align: center;
+            color: var(--muted);
+            padding: 40px 20px;
+            background-color: var(--surface);
+            border-radius: var(--radius);
+        }
+
+        #batch-list {
+            display: none;
+        }
+
+        .batch-card {
+            background-color: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 16px;
+            margin-bottom: 16px;
+            display: none;
+        }
+
+        .batch-header-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .batch-label {
+            font-weight: 600;
+            color: var(--text);
+        }
+
+        .batch-chars {
+            background-color: var(--surface2);
+            color: var(--muted);
+            padding: 4px 8px;
+            border-radius: var(--radius);
+            font-size: 0.8rem;
+        }
+
+        .batch-status {
+            background-color: var(--accent);
+            color: white;
+            padding: 4px 8px;
+            border-radius: var(--radius);
+            font-size: 0.8rem;
+            font-weight: 500;
+        }
+
+        .progress-bar-outer {
+            background-color: var(--surface2);
+            border-radius: var(--radius);
+            height: 8px;
+            overflow: hidden;
+            margin-bottom: 12px;
+        }
+
+        .progress-bar-inner {
+            background-color: var(--accent);
+            height: 100%;
+            width: 0%;
+            transition: width 0.3s ease;
+        }
+
+        .batch-buttons {
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-play, .btn-download, .btn-retry {
+            padding: 8px 16px;
+            border: 1px solid var(--accent);
+            background-color: transparent;
+            color: var(--accent);
+            border-radius: var(--radius);
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: all 150ms ease;
+        }
+
+        .btn-play:hover, .btn-download:hover, .btn-retry:hover {
+            background-color: var(--accent);
+            color: white;
+        }
+
+        .btn-retry {
+            display: none;
+        }
+
+        .batch-error {
+            color: var(--error);
+            font-size: 0.9rem;
+            margin-top: 8px;
+            display: none;
+        }
+
+        #download-zip-btn {
+            background-color: transparent;
+            color: var(--accent);
+            border: 1px solid var(--accent);
+            border-radius: var(--radius);
+            padding: 12px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            width: 100%;
+            transition: all 150ms ease;
+            margin-top: 24px;
+        }
+
+        #download-zip-btn:hover:not(:disabled) {
+            background-color: var(--accent);
+            color: white;
+        }
+
+        #download-zip-btn:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        .visible {
+            display: block !important;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- HEADER -->
+        <header>
+            <h1>VoiceCraft</h1>
+            <p class="subtitle">Free Text to Speech</p>
+        </header>
+
+        <!-- ENGINE SWITCHER -->
+        <div class="engine-switcher">
+            <button class="engine-button active" data-engine="edge_tts">Edge TTS</button>
+            <button class="engine-button" data-engine="kokoro">Kokoro TTS</button>
+        </div>
+        <p class="engine-description" id="engine-description">
+            Microsoft neural voices • Requires internet • 400+ voices
+        </p>
+
+        <!-- KOKORO LOADING BANNER -->
+        <div id="kokoro-banner">
+            Kokoro is loading... this takes about 30 seconds on first start.
+        </div>
+
+        <!-- CONTROLS ROW -->
+        <div class="controls-row">
+            <div class="control-group">
+                <label for="voice-select">Voice</label>
+                <select id="voice-select">
+                    <option value="">Select a voice...</option>
+                </select>
+            </div>
+            <div class="control-group">
+                <label for="speed-control">Speed</label>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <input type="range" id="speed-control" min="0.5" max="2.0" step="0.1" value="1.0">
+                    <span id="speed-value">1.0x</span>
+                </div>
+            </div>
+            <button class="engine-button" id="preview-btn">Preview Voice</button>
+        </div>
+
+        <!-- INPUT SECTION -->
+        <div>
+            <textarea id="text-input" placeholder="Paste your text here..."></textarea>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                <span id="char-counter">0 / 30,000</span>
+                <button class="generate-btn" id="generate-btn">Generate Speech</button>
+            </div>
+            <p class="muted-text">Ctrl+Enter to generate</p>
+        </div>
+
+        <!-- BATCH SECTION -->
+        <div class="batch-section">
+            <div class="batch-header">
+                <h3>Audio Batches</h3>
+                <span class="batch-count" id="batch-count">0 batches</span>
+            </div>
+            <div id="empty-state" class="visible">
+                Your audio will appear here
+            </div>
+            <div id="batch-list">
+                <!-- Batches will be added here -->
+            </div>
+        </div>
+
+        <!-- FOOTER -->
+        <button id="download-zip-btn" disabled>Download All as ZIP</button>
+    </div>
+
+    <!-- BATCH CARD TEMPLATE -->
+    <template id="batch-card-template">
+        <div class="batch-card">
+            <div class="batch-header-row">
+                <span class="batch-label">Batch 1</span>
+                <span class="batch-chars">0 chars</span>
+                <span class="batch-status">Processing</span>
+            </div>
+            <div class="progress-bar-outer">
+                <div class="progress-bar-inner"></div>
+            </div>
+            <div class="batch-buttons">
+                <button class="btn-play">Play</button>
+                <button class="btn-download">Download</button>
+                <button class="btn-retry">Retry</button>
+            </div>
+            <div class="batch-error"></div>
+        </div>
+    </template>
+</body>
+</html>
