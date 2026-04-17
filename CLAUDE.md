@@ -7,7 +7,7 @@ Frontend: index.html. Backend: server.py. Run server first, then open index.html
 ## How to Run
 1. Activate venv: tts-env\Scripts\activate
 2. python server.py
-3. Open http://localhost:8000 in Chrome
+3. Open http://localhost:8080 in Chrome
 
 ## File Structure
 index.html   — entire frontend (HTML + CSS + JS in one file)

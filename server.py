@@ -35,19 +35,20 @@ kokoro_voices = [
 
 # Load Kokoro in background
 async def load_kokoro():
-    global kokoro_loaded
-    if not kokoro_loaded:
-        async with kokoro_lock:
-            if not kokoro_loaded:
-                try:
-                    await kokoro.init()
-                    kokoro_loaded = True
-                except Exception as e:
-                    print(f"Failed to load Kokoro: {e}")
-                    kokoro_loaded = False
+    global kokoro_pipeline, kokoro_ready
+    try:
+        from kokoro import KPipeline
+        loop = asyncio.get_event_loop()
+        kokoro_pipeline = await loop.run_in_executor(None, lambda: KPipeline(lang_code='a'))
+        kokoro_ready = True
+        print("Kokoro ready!")
+    except Exception as e:
+        print(f"Kokoro failed to load: {e}")
 
-# Start Kokoro loading immediately
-asyncio.create_task(load_kokoro())
+@app.on_event("startup")
+async def startup_event():
+    print("Kokoro loading...")
+    asyncio.create_task(load_kokoro())
 
 # Helper to parse Edge TTS voices
 def parse_edge_voices() -> List[Dict[str, str]]:
@@ -245,4 +246,4 @@ async def synthesize(request: Request):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8080)
