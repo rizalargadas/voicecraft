@@ -533,7 +533,7 @@ function populateDropdown(engine) {
 
 function switchEngine(engine) {
   state.activeEngine = engine;
-  document.querySelectorAll('.engine-btn').forEach(b => {
+  document.querySelectorAll('.engine-button').forEach(b => {
     b.classList.toggle('active', b.dataset.engine === engine);
   });
   const desc = document.getElementById('engine-description');
@@ -635,13 +635,17 @@ async function generateSpeech() {
   const text = document.getElementById('text-input').value.trim();
   if (!text) return;
   state.batches.forEach(b => b.audioUrl && URL.revokeObjectURL(b.audioUrl));
-  const split = splitTextIntoBatches(text, 30000);
+  const maxChars = state.activeEngine === 'kokoro' ? 5000 : 30000;
+const split = splitTextIntoBatches(text, maxChars);
   state.batches = split.map((t, i, arr) => ({
     id: crypto.randomUUID(), index: i+1, total: arr.length,
     text: t, charCount: t.length,
     status: 'pending', audioBlob: null, audioUrl: null, errorMessage: null
   }));
   renderBatchCards();
+  if (state.activeEngine === 'kokoro' && text.length > 5000) {
+    showToast('Kokoro is slow on CPU — each batch takes 5-15 min. Go grab a coffee!', 'warning');
+  }
   showToast(split.length + ' batches created — generating...', 'info');
   await processQueue();
 }
@@ -813,7 +817,7 @@ function showToast(message, type) {
 }
 
 // Event listeners
-document.querySelectorAll('.engine-btn').forEach(b => b.addEventListener('click', () => switchEngine(b.dataset.engine)));
+document.querySelectorAll('.engine-button').forEach(b => b.addEventListener('click', () => switchEngine(b.dataset.engine)));
 
 const speedInput = document.getElementById('speed-input');
 const speedValue = document.getElementById('speed-value');

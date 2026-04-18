@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -92,7 +91,18 @@ async def voices(engine: str):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to get Edge TTS voices: {e}")
     elif engine == "kokoro":
-        return {"engine": engine, "voices": kokoro_voices}
+        return [
+            {"id": "af_heart", "name": "Heart (US Female)"},
+            {"id": "af_bella", "name": "Bella (US Female)"},
+            {"id": "af_nicole", "name": "Nicole (US Female)"},
+            {"id": "af_sarah", "name": "Sarah (US Female)"},
+            {"id": "am_adam", "name": "Adam (US Male)"},
+            {"id": "am_michael", "name": "Michael (US Male)"},
+            {"id": "bf_emma", "name": "Emma (UK Female)"},
+            {"id": "bf_isabella", "name": "Isabella (UK Female)"},
+            {"id": "bm_george", "name": "George (UK Male)"},
+            {"id": "bm_lewis", "name": "Lewis (UK Male)"}
+        ]
     else:
         raise HTTPException(status_code=400, detail="Invalid engine")
 
@@ -109,16 +119,15 @@ async def synthesize(request: Request):
     if not text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
-    output_path = f"outputs/{uuid.uuid4()}"
-
     if engine == "edge_tts":
         try:
             rate_str = f"{int((speed - 1.0) * 100):+d}%"
-            out = output_path + ".mp3"
-            communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
-            await communicate.save(out)
-            asyncio.create_task(delete_later(out, 300))
-            return FileResponse(out, media_type="audio/mpeg")
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                out = tmp.name
+                communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
+                await communicate.save(out)
+                asyncio.create_task(delete_later(out, 300))
+                return FileResponse(out, media_type="audio/mpeg")
         except Exception as e:
             print(f"Edge TTS error: {e}")
             import traceback
@@ -129,14 +138,15 @@ async def synthesize(request: Request):
         if not kokoro_ready:
             raise HTTPException(status_code=503, detail="Kokoro still loading, please wait 30 seconds")
         try:
-            out = output_path + ".wav"
-            def run():
-                chunks = list(kokoro_pipeline(text, voice=voice, speed=speed))
-                audio = np.concatenate([c for _, _, c in chunks])
-                sf.write(out, audio, 24000)
-            await asyncio.get_event_loop().run_in_executor(None, run)
-            asyncio.create_task(delete_later(out, 300))
-            return FileResponse(out, media_type="audio/wav")
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                out = tmp.name
+                def run():
+                    chunks = list(kokoro_pipeline(text, voice=voice, speed=speed))
+                    audio = np.concatenate([c for _, _, c in chunks])
+                    sf.write(out, audio, 24000)
+                await asyncio.get_event_loop().run_in_executor(None, run)
+                asyncio.create_task(delete_later(out, 300))
+                return FileResponse(out, media_type="audio/wav")
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
