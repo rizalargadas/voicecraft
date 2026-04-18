@@ -401,7 +401,11 @@
                 <span id="char-counter">0 / 30,000</span>
                 <button class="generate-btn" id="generate-btn">Generate Speech</button>
             </div>
-            <p class="muted-text">Ctrl+Enter to generate</p>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+  <label style="color:var(--muted);font-size:14px;white-space:nowrap">File name:</label>
+  <input type="text" id="filename-input" placeholder="my-audiobook" style="flex:1;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:8px 12px;font-size:14px">
+</div>
+<p class="muted-text">Ctrl+Enter to generate</p>
         </div>
 
         <!-- BATCH SECTION -->
@@ -441,5 +445,403 @@
             <div class="batch-error"></div>
         </div>
     </template>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const BASE = 'http://localhost:8080';
+const MAX_CHARS = 30000;
+
+const state = {
+  activeEngine: 'edge_tts',
+  voices: {},
+  lastVoice: JSON.parse(localStorage.getItem('vc_voices') || '{}'),
+  batches: [],
+  serverOnline: false,
+  kokoroReady: false,
+  currentAudio: null,
+  playAllActive: false
+};
+
+async function checkServer() {
+  try {
+    const r = await fetch(`${BASE}/health`, {signal: AbortSignal.timeout(3000)});
+    const d = await r.json();
+    state.serverOnline = true;
+    state.kokoroReady = d.kokoro_ready;
+    document.getElementById('server-banner') && document.getElementById('server-banner').remove();
+    const kb = document.getElementById('kokoro-banner');
+    if (kb) kb.style.display = (state.activeEngine === 'kokoro' && !state.kokoroReady) ? 'block' : 'none';
+  } catch {
+    state.serverOnline = false;
+    if (!document.getElementById('server-banner')) {
+      const b = document.createElement('div');
+      b.id = 'server-banner';
+      b.style.cssText = 'background:#7f1d1d;color:#fca5a5;padding:12px;border-radius:8px;margin-bottom:16px;text-align:center';
+      b.textContent = 'Server offline — run start.bat to start the server';
+      document.querySelector('.container').prepend(b);
+    }
+  }
+}
+
+async function loadVoices(engine) {
+  const sel = document.getElementById('voice-select');
+  sel.innerHTML = '<option>Loading voices...</option>';
+  if (state.voices[engine]) { populateDropdown(engine); return; }
+  try {
+    const r = await fetch(`${BASE}/voices/${engine}`);
+    const data = await r.json();
+    state.voices[engine] = Array.isArray(data) ? data : (data.voices || []);
+    populateDropdown(engine);
+  } catch {
+    sel.innerHTML = '<option>Failed to load voices</option>';
+    showToast('Failed to load voices', 'error');
+  }
+}
+
+function populateDropdown(engine) {
+  const sel = document.getElementById('voice-select');
+  sel.innerHTML = '';
+  const voices = state.voices[engine] || [];
+  if (engine === 'edge_tts') {
+    const groups = {};
+    voices.forEach(v => {
+      const lang = v.language || 'Other';
+      if (!groups[lang]) groups[lang] = [];
+      groups[lang].push(v);
+    });
+    Object.keys(groups).sort().forEach(lang => {
+      const og = document.createElement('optgroup');
+      og.label = lang;
+      groups[lang].forEach(v => {
+        const o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = v.name || v.id;
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    });
+  } else {
+    voices.forEach(v => {
+      const o = document.createElement('option');
+      o.value = v.id;
+      o.textContent = v.name || v.id;
+      sel.appendChild(o);
+    });
+  }
+  if (state.lastVoice[engine]) sel.value = state.lastVoice[engine];
+}
+
+function switchEngine(engine) {
+  state.activeEngine = engine;
+  document.querySelectorAll('.engine-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.engine === engine);
+  });
+  const desc = document.getElementById('engine-description');
+  if (desc) desc.textContent = engine === 'edge_tts'
+    ? 'Microsoft neural voices • Requires internet • 400+ voices'
+    : 'Offline neural voices • Loads on startup (~30s) • 10 voices';
+  const kb = document.getElementById('kokoro-banner');
+  if (kb) kb.style.display = (engine === 'kokoro' && !state.kokoroReady) ? 'block' : 'none';
+  loadVoices(engine);
+}
+
+function updateCharCounter() {
+  const ta = document.getElementById('text-input');
+  const cc = document.getElementById('char-counter');
+  const btn = document.getElementById('generate-btn');
+  const len = ta.value.length;
+  cc.textContent = len.toLocaleString() + ' / 30,000';
+  cc.style.color = len >= MAX_CHARS ? 'var(--error)' : len >= 25000 ? 'var(--warning)' : 'var(--muted)';
+  btn.disabled = len === 0;
+}
+
+function splitTextIntoBatches(text, maxChars = 30000) {
+  const parts = text.split(/\n\n+/);
+  const sentences = [];
+  parts.forEach(p => {
+    const s = p.split(/(?<=[.!?])\s+(?=[A-Z])/);
+    s.forEach(x => x.trim() && sentences.push(x.trim()));
+  });
+  const batches = [];
+  let current = '';
+  sentences.forEach(s => {
+    if (!current) { current = s; return; }
+    if ((current + ' ' + s).length <= maxChars) { current += ' ' + s; }
+    else { batches.push(current); current = s; }
+  });
+  if (current) {
+    if (batches.length && current.length < 500) batches[batches.length-1] += ' ' + current;
+    else batches.push(current);
+  }
+  return batches.length ? batches : [text];
+}
+
+function renderBatchCards() {
+  const list = document.getElementById('batch-list');
+  const empty = document.getElementById('empty-state');
+  const bc = document.getElementById('batch-count');
+  if (!state.batches.length) {
+    list.style.display = 'none'; empty.style.display = 'block';
+    bc.textContent = '0 batches'; return;
+  }
+  list.style.display = 'block'; empty.style.display = 'none';
+  bc.textContent = state.batches.length + ' batch' + (state.batches.length !== 1 ? 'es' : '');
+  list.innerHTML = '';
+  state.batches.forEach(b => {
+    const card = document.createElement('div');
+    card.dataset.id = b.id;
+    card.style.cssText = 'background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px';
+    const statusColors = {pending:'#374151|#9ca3af',generating:'#78350f|#fbbf24',ready:'#14532d|#4ade80',error:'#7f1d1d|#f87171'};
+    const [sbg, stc] = (statusColors[b.status]||statusColors.pending).split('|');
+    const pct = b.status==='ready'||b.status==='error' ? '100%' : b.status==='generating' ? '60%' : '0%';
+    const pbg = b.status==='error' ? 'var(--error)' : 'var(--accent)';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <span style="font-weight:600">Batch ${b.index} of ${b.total}</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span style="font-size:12px;color:var(--muted)">${b.charCount.toLocaleString()} chars</span>
+          <span style="font-size:12px;padding:2px 8px;border-radius:4px;background:${sbg};color:${stc}">${b.status}</span>
+        </div>
+      </div>
+      <div style="background:var(--border);border-radius:4px;height:6px;margin-bottom:10px">
+        <div style="width:${pct};height:6px;border-radius:4px;background:${pbg};transition:width 0.3s"></div>
+      </div>
+      ${b.errorMessage ? `<div style="color:var(--error);font-size:13px;margin-bottom:8px">${b.errorMessage}</div>` : ''}
+      ${b.status==='error' ? `<button class="btn-retry" data-id="${b.id}" style="width:100%;margin-bottom:8px;padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer;font-size:0.9rem">Retry</button>` : ''}
+      <div style="display:flex;gap:8px">
+        ${b.status==='ready' ? `
+          <button class="btn-play" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Play</button>
+          <button class="btn-download" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Download</button>
+        ` : b.status==='error' ? `
+          <button class="btn-retry" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer">Retry</button>
+        ` : `
+          <button disabled style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);opacity:0.4;cursor:not-allowed">Play</button>
+          <button disabled style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);opacity:0.4;cursor:not-allowed">Download</button>
+        `}
+      </div>`;
+    list.appendChild(card);
+  });
+  const ready = state.batches.filter(b => b.status === 'ready').length;
+  const total = state.batches.length;
+  const zipBtn = document.getElementById('download-zip-btn');
+  zipBtn.disabled = ready === 0;
+  zipBtn.textContent = ready === 0 ? 'Download All as ZIP'
+    : ready < total ? `Download Ready (${ready} of ${total})`
+    : `Download All as ZIP (${total}/${total}) ✓`;
+}
+
+async function generateSpeech() {
+  if (!state.serverOnline) { showToast('Server is offline', 'error'); return; }
+  const text = document.getElementById('text-input').value.trim();
+  if (!text) return;
+  state.batches.forEach(b => b.audioUrl && URL.revokeObjectURL(b.audioUrl));
+  const split = splitTextIntoBatches(text, 30000);
+  state.batches = split.map((t, i, arr) => ({
+    id: crypto.randomUUID(), index: i+1, total: arr.length,
+    text: t, charCount: t.length,
+    status: 'pending', audioBlob: null, audioUrl: null, errorMessage: null
+  }));
+  renderBatchCards();
+  showToast(split.length + ' batches created — generating...', 'info');
+  await processQueue();
+}
+
+async function processQueue() {
+  const concurrency = state.activeEngine === 'edge_tts' ? 3 : 2;
+  const pending = () => state.batches.filter(b => b.status === 'pending');
+  while (pending().length) {
+    const chunk = pending().slice(0, concurrency);
+    await Promise.all(chunk.map(b => generateBatch(b)));
+  }
+  const errors = state.batches.filter(b => b.status === 'error').length;
+  if (errors === 0) {
+    showToast('All batches complete!', 'success');
+    playCompletionBeep();
+    document.getElementById('batch-list').scrollIntoView({behavior:'smooth'});
+  } else {
+    showToast(errors + ' batch(es) failed — click Retry', 'warning');
+  }
+}
+
+async function generateBatch(batch) {
+  const timeout = state.activeEngine === 'edge_tts' ? 300000 : 600000;
+  batch.status = 'generating';
+  renderBatchCards();
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    const r = await fetch(`${BASE}/synthesize`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        engine: state.activeEngine,
+        voice: document.getElementById('voice-select').value,
+        text: batch.text,
+        speed: parseFloat(document.getElementById('speed-input')?.value || 1)
+      }),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!r.ok) { const e = await r.json(); throw new Error(e.error || 'Failed'); }
+    batch.audioBlob = await r.blob();
+    batch.audioUrl = URL.createObjectURL(batch.audioBlob);
+    batch.status = 'ready';
+  } catch(e) {
+    batch.status = 'error';
+    batch.errorMessage = e.name === 'AbortError' ? 'Timed out — try again' : e.message;
+  }
+  renderBatchCards();
+}
+
+function playBatch(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (!b?.audioUrl) return;
+  if (state.currentAudio && state.currentBatchId === id) {
+    if (state.currentAudio.paused) {
+      state.currentAudio.play();
+      document.querySelector(`[data-id="${id}"] .btn-play`).textContent = 'Pause';
+    } else {
+      state.currentAudio.pause();
+      document.querySelector(`[data-id="${id}"] .btn-play`).textContent = 'Play';
+    }
+    return;
+  }
+  if (state.currentAudio) {
+    state.currentAudio.pause();
+    document.querySelectorAll('.btn-play').forEach(b => b.textContent = 'Play');
+  }
+  state.currentAudio = new Audio(b.audioUrl);
+  state.currentBatchId = id;
+  const btn = document.querySelector(`[data-id="${id}"] .btn-play`);
+  if (btn) btn.textContent = 'Pause';
+  state.currentAudio.play();
+  state.currentAudio.onended = () => {
+    if (btn) btn.textContent = 'Play';
+    state.currentBatchId = null;
+  };
+}
+
+function downloadBatch(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (!b?.audioUrl) return;
+  const ext = state.activeEngine === 'edge_tts' ? 'mp3' : 'wav';
+  const a = document.createElement('a');
+  a.href = b.audioUrl;
+ const fname = document.getElementById('filename-input')?.value.trim() || 'voicecraft';
+  a.download = `${fname} ${b.index} of ${b.total}.${ext}`;
+  a.click();
+}
+
+async function downloadAllZip() {
+  const ready = state.batches.filter(b => b.status === 'ready');
+  if (!ready.length) return;
+  const btn = document.getElementById('download-zip-btn');
+  btn.textContent = 'Building ZIP...'; btn.disabled = true;
+  const zip = new JSZip();
+  for (const b of ready) {
+    const ext = state.activeEngine === 'edge_tts' ? 'mp3' : 'wav';
+    const fname = document.getElementById('filename-input')?.value.trim() || 'voicecraft';
+    zip.file(`${fname} ${b.index} of ${b.total}.${ext}`, await b.audioBlob.arrayBuffer());
+  }
+  let txt = `VoiceCraft Export\n${new Date().toLocaleString()}\n\n`;
+  state.batches.forEach(b => { txt += `=== Batch ${b.index} of ${b.total} ===\n${b.text}\n\n`; });
+  zip.file('transcript.txt', txt);
+  const blob = await zip.generateAsync({type:'blob'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const zipName = document.getElementById('filename-input')?.value.trim() || 'voicecraft';
+  a.download = `${zipName}.zip`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  renderBatchCards();
+}
+
+async function previewVoice() {
+  const btn = document.getElementById('preview-btn');
+  btn.textContent = 'Loading...'; btn.disabled = true;
+  try {
+    const r = await fetch(`${BASE}/synthesize`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        engine: state.activeEngine,
+        voice: document.getElementById('voice-select').value,
+        text: "She was shocked when she opened the door, 'What the hell are you doing here, Kyle? I'm gonna fucking kill you!'",
+        speed: parseFloat(document.getElementById('speed-input')?.value || 1)
+      })
+    });
+    if (!r.ok) throw new Error('Preview failed');
+    const audio = new Audio(URL.createObjectURL(await r.blob()));
+    audio.play();
+    btn.textContent = 'Playing...';
+    audio.onended = () => { btn.textContent = 'Preview Voice'; btn.disabled = false; };
+  } catch(e) {
+    showToast('Preview failed: ' + e.message, 'error');
+    btn.textContent = 'Preview Voice'; btn.disabled = false;
+  }
+}
+
+function retryBatch(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (!b) return;
+  b.status = 'pending'; b.errorMessage = null;
+  renderBatchCards();
+  generateBatch(b);
+}
+
+function playCompletionBeep() {
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+    osc.start(); osc.stop(ctx.currentTime + 0.4);
+  } catch {}
+}
+
+function showToast(message, type) {
+  const colors = {success:'#14532d|#4ade80', error:'#7f1d1d|#f87171', info:'#3b0764|#c084fc', warning:'#78350f|#fbbf24'};
+  const [bg, tc] = (colors[type]||colors.info).split('|');
+  const t = document.createElement('div');
+  t.style.cssText = `position:fixed;bottom:${20 + document.querySelectorAll('.toast').length * 56}px;right:20px;background:${bg};color:${tc};padding:12px 20px;border-radius:8px;z-index:9999;font-size:14px;max-width:300px`;
+  t.className = 'toast';
+  t.textContent = message;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3000);
+}
+
+// Event listeners
+document.querySelectorAll('.engine-btn').forEach(b => b.addEventListener('click', () => switchEngine(b.dataset.engine)));
+
+const speedInput = document.getElementById('speed-input');
+const speedValue = document.getElementById('speed-value');
+if (speedInput) speedInput.addEventListener('input', () => { speedValue.textContent = parseFloat(speedInput.value).toFixed(1) + 'x'; });
+
+document.getElementById('text-input').addEventListener('input', updateCharCounter);
+document.getElementById('generate-btn').addEventListener('click', generateSpeech);
+document.getElementById('preview-btn').addEventListener('click', previewVoice);
+document.getElementById('download-zip-btn').addEventListener('click', downloadAllZip);
+
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); generateSpeech(); }
+  if (e.key === 'Escape' && state.currentAudio) { state.currentAudio.pause(); state.currentAudio = null; }
+});
+
+document.getElementById('batch-list').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (btn.classList.contains('btn-play')) playBatch(id);
+  if (btn.classList.contains('btn-download')) downloadBatch(id);
+  if (btn.classList.contains('btn-retry')) retryBatch(id);
+});
+
+// Init
+checkServer();
+setInterval(checkServer, 5000);
+switchEngine('edge_tts');
+updateCharCounter();
+</script>
 </body>
 </html>

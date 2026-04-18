@@ -2,12 +2,13 @@ import asyncio
 import json
 import os
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 import edge_tts
 import kokoro
 import soundfile as sf
@@ -23,6 +24,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_frontend():
+    with open("index.html", "r", encoding="utf-8") as f:
+        return f.read()
 
 # Global state for Kokoro
 kokoro_loaded = False
@@ -65,9 +71,11 @@ def parse_edge_voices() -> List[Dict[str, str]]:
     return voices
 
 # Helper to delete temporary files
-def delete_later(path: Path):
+async def delete_later(path, delay=300):
+    await asyncio.sleep(delay)
     try:
-        path.unlink()
+        if os.path.exists(path):
+            os.remove(path)
     except Exception:
         pass
 
@@ -94,155 +102,46 @@ async def synthesize(request: Request):
     engine = data.get("engine")
     voice = data.get("voice")
     text = data.get("text", "")
-    speed = data.get("speed", 1.0)
+    speed = float(data.get("speed", 1.0))
 
     if not engine or not voice:
         raise HTTPException(status_code=400, detail="Engine and voice are required")
-
     if not text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
-    # Split text into batches
-    batches = []
-    current_batch = []
-    current_length = 0
-
-    sentences = []
-    buffer = []
-    current_sentence_length = 0
-
-    for char in text:
-        buffer.append(char)
-        current_sentence_length += 1
-        if char in ".!?":
-            # Look ahead to see if next char is capital or paragraph break
-            next_char = text[text.index(char) + 1] if text.index(char) + 1 < len(text) else None
-            if next_char and (next_char.isupper() or next_char in "\n\r"):
-                sentence = "".join(buffer).strip()
-                if sentence:
-                    sentences.append(sentence)
-                buffer = []
-                current_sentence_length = 0
-
-    # Add any remaining text
-    if buffer:
-        sentence = "".join(buffer).strip()
-        if sentence:
-            sentences.append(sentence)
-
-    # Group sentences into batches
-    for sentence in sentences:
-        sentence_length = len(sentence)
-        if current_length + sentence_length > 2500:
-            if current_batch:
-                batches.append({"text": " ".join(current_batch), "length": current_length})
-                current_batch = []
-                current_length = 0
-        current_batch.append(sentence)
-        current_length += sentence_length
-
-    # Add final batch
-    if current_batch:
-        batches.append({"text": " ".join(current_batch), "length": current_length})
-
-    # Merge last batch if under 500 chars
-    if len(batches) > 1:
-        last_batch = batches[-1]
-        if last_batch["length"] < 500:
-            second_last = batches[-2]
-            merged_text = second_last["text"] + " " + last_batch["text"]
-            merged_length = second_last["length"] + last_batch["length"] + 1
-            batches = batches[:-2] + [{"text": merged_text, "length": merged_length}]
-
-    # Process batches with concurrency limits
-    results = []
-    temp_files = []
+    output_path = f"outputs/{uuid.uuid4()}"
 
     if engine == "edge_tts":
-        semaphore = asyncio.Semaphore(3)  # 3 batches at a time
-        async def process_edge_batch(batch_text):
-            async with semaphore:
-                try:
-                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                        temp_path = Path(tmp.name)
-                    await edge_tts.synthesize(
-                        text=batch_text,
-                        voice=voice,
-                        speed=speed,
-                        output_path=str(temp_path)
-                    )
-                    # Read audio data
-                    data, samplerate = sf.read(temp_path)
-                    return data, samplerate, temp_path
-                except Exception as e:
-                    print(f"Error processing Edge TTS batch: {e}")
-                    return None, None, None
-
-        tasks = []
-        for batch in batches:
-            tasks.append(process_edge_batch(batch["text"]))
-
-        batch_results = await asyncio.gather(*tasks)
-        for result in batch_results:
-            data, samplerate, temp_path = result
-            if data is not None:
-                results.append((data, samplerate))
-                temp_files.append(temp_path)
+        try:
+            rate_str = f"{int((speed - 1.0) * 100):+d}%"
+            out = output_path + ".mp3"
+            communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
+            await communicate.save(out)
+            asyncio.create_task(delete_later(out, 300))
+            return FileResponse(out, media_type="audio/mpeg")
+        except Exception as e:
+            print(f"Edge TTS error: {e}")
+            import traceback
+            traceback.print_exc()
+            raise HTTPException(status_code=500, detail=str(e))
 
     elif engine == "kokoro":
-        if not kokoro_loaded:
-            raise HTTPException(status_code=503, detail="Kokoro engine is loading, please try again later")
-
-        semaphore = asyncio.Semaphore(2)  # 2 batches at a time
-        async def process_kokoro_batch(batch_text):
-            async with semaphore:
-                try:
-                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                        temp_path = Path(tmp.name)
-                    await kokoro.synthesize(
-                        text=batch_text,
-                        voice=voice,
-                        speed=speed,
-                        output_path=str(temp_path)
-                    )
-                    # Read audio data
-                    data, samplerate = sf.read(temp_path)
-                    return data, samplerate, temp_path
-                except Exception as e:
-                    print(f"Error processing Kokoro batch: {e}")
-                    return None, None, None
-
-        tasks = []
-        for batch in batches:
-            tasks.append(process_kokoro_batch(batch["text"]))
-
-        batch_results = await asyncio.gather(*tasks)
-        for result in batch_results:
-            data, samplerate, temp_path = result
-            if data is not None:
-                results.append((data, samplerate))
-                temp_files.append(temp_path)
+        if not kokoro_ready:
+            raise HTTPException(status_code=503, detail="Kokoro still loading, please wait 30 seconds")
+        try:
+            out = output_path + ".wav"
+            def run():
+                chunks = list(kokoro_pipeline(text, voice=voice, speed=speed))
+                audio = np.concatenate([c for _, _, c in chunks])
+                sf.write(out, audio, 24000)
+            await asyncio.get_event_loop().run_in_executor(None, run)
+            asyncio.create_task(delete_later(out, 300))
+            return FileResponse(out, media_type="audio/wav")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
     else:
         raise HTTPException(status_code=400, detail="Invalid engine")
-
-    # Combine all results
-    if results:
-        combined_data = np.concatenate([data for data, _ in results])
-        combined_samplerate = results[0][1] if results else 22050
-
-        # Create temporary output file
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            output_path = Path(tmp.name)
-        sf.write(output_path, combined_data, combined_samplerate)
-
-        # Clean up temp files
-        for temp_file in temp_files:
-            delete_later(temp_file)
-
-        return FileResponse(str(output_path), media_type="audio/wav", filename="output.wav")
-    else:
-        raise HTTPException(status_code=500, detail="Failed to synthesize audio")
 
 if __name__ == "__main__":
     import uvicorn
