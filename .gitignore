@@ -1,0 +1,9 @@
+# Python virtual environments
+tts-env/
+# Output files
+outputs/
+# IDE files
+.vscode/
+# OS files
+.DS_Store
+Thumbs.db
