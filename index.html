@@ -311,7 +311,44 @@
         }
 
         .btn-retry {
+            padding: 8px 16px;
+            border: 1px solid var(--warning);
+            background-color: transparent;
+            color: var(--warning);
+            border-radius: var(--radius);
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: all 150ms ease;
+        }
+
+        .btn-retry:hover {
+            background-color: var(--warning);
+            color: white;
+        }
+
+        .retry-section {
+            background-color: var(--surface2);
+            border: 1px solid var(--warning);
+            border-radius: var(--radius);
+            padding: 16px;
+            margin-top: 16px;
             display: none;
+        }
+
+        .retry-section.visible {
+            display: block;
+        }
+
+        .retry-section h4 {
+            color: var(--warning);
+            margin-bottom: 12px;
+            font-size: 1rem;
+        }
+
+        .retry-buttons {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
         }
 
         .batch-error {
@@ -607,18 +644,31 @@ function renderBatchCards() {
         <div style="width:${pct};height:6px;border-radius:4px;background:${pbg};transition:width 0.3s"></div>
       </div>
       ${b.errorMessage ? `<div style="color:var(--error);font-size:13px;margin-bottom:8px">${b.errorMessage}</div>` : ''}
-      ${b.status==='error' ? `<button class="btn-retry" data-id="${b.id}" style="width:100%;margin-bottom:8px;padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer;font-size:0.9rem">Retry</button>` : ''}
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;margin-top:8px">
         ${b.status==='ready' ? `
           <button class="btn-play" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Play</button>
           <button class="btn-download" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Download</button>
+          <button class="btn-retry" data-id="${b.id}" style="padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer;font-size:0.9rem">Retry</button>
         ` : b.status==='error' ? `
-          <button class="btn-retry" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer">Retry</button>
+          <button class="btn-play" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Play</button>
+          <button class="btn-download" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer">Download</button>
+          <button class="btn-retry" data-id="${b.id}" style="padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer;font-size:0.9rem">Retry</button>
         ` : `
           <button disabled style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);opacity:0.4;cursor:not-allowed">Play</button>
           <button disabled style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);opacity:0.4;cursor:not-allowed">Download</button>
+          <button disabled style="padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);opacity:0.4;cursor:not-allowed;font-size:0.9rem">Retry</button>
         `}
-      </div>`;
+      </div>
+      ${b.status==='error' ? `
+        <div class="retry-section" id="retry-section-${b.id}">
+          <h4>Batch ${b.index} Failed</h4>
+          <div style="color:var(--error);font-size:13px;margin-bottom:12px">${b.errorMessage}</div>
+          <div class="retry-buttons">
+            <button class="btn-retry" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--warning);background:transparent;color:var(--warning);cursor:pointer;font-size:0.9rem">Retry This Batch</button>
+            <button class="btn-retry-all" data-id="${b.id}" style="flex:1;padding:8px;border-radius:6px;border:1px solid var(--accent);background:transparent;color:var(--accent);cursor:pointer;font-size:0.9rem">Retry All Failed</button>
+          </div>
+        </div>
+      ` : ''}`;
     list.appendChild(card);
   });
   const ready = state.batches.filter(b => b.status === 'ready').length;
@@ -736,6 +786,26 @@ function downloadBatch(id) {
   a.click();
 }
 
+function retryBatch(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (!b) return;
+  b.status = 'pending'; b.errorMessage = null;
+  renderBatchCards();
+  generateBatch(b);
+}
+
+function retryAllFailed() {
+  const failedBatches = state.batches.filter(b => b.status === 'error');
+  if (!failedBatches.length) return;
+  failedBatches.forEach(b => {
+    b.status = 'pending';
+    b.errorMessage = null;
+  });
+  renderBatchCards();
+  showToast(`Retrying ${failedBatches.length} failed batch(es)...`, 'info');
+  processQueue();
+}
+
 async function downloadAllZip() {
   const ready = state.batches.filter(b => b.status === 'ready');
   if (!ready.length) return;
@@ -840,6 +910,7 @@ document.getElementById('batch-list').addEventListener('click', e => {
   if (btn.classList.contains('btn-play')) playBatch(id);
   if (btn.classList.contains('btn-download')) downloadBatch(id);
   if (btn.classList.contains('btn-retry')) retryBatch(id);
+  if (btn.classList.contains('btn-retry-all')) retryAllFailed();
 });
 
 // Init
