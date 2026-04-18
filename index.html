@@ -502,8 +502,9 @@ function populateDropdown(engine) {
   sel.innerHTML = '';
   const voices = state.voices[engine] || [];
   if (engine === 'edge_tts') {
+    const englishVoices = voices.filter(v => v.id && v.id.startsWith('en-'));
     const groups = {};
-    voices.forEach(v => {
+    englishVoices.forEach(v => {
       const lang = v.language || 'Other';
       if (!groups[lang]) groups[lang] = [];
       groups[lang].push(v);
@@ -514,7 +515,7 @@ function populateDropdown(engine) {
       groups[lang].forEach(v => {
         const o = document.createElement('option');
         o.value = v.id;
-        o.textContent = v.name || v.id;
+        o.textContent = v.id.replace('Neural', '').replace(/en-[A-Z]+-/, '').trim();
         og.appendChild(o);
       });
       sel.appendChild(og);
