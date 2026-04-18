@@ -422,10 +422,10 @@
                 </select>
             </div>
             <div class="control-group">
-                <label for="speed-control">Speed</label>
+                <label for="concurrency-control">Concurrency</label>
                 <div style="display: flex; align-items: center; gap: 8px;">
-                    <input type="range" id="speed-control" min="0.5" max="2.0" step="0.1" value="1.0">
-                    <span id="speed-value">1.0x</span>
+                    <input type="number" id="concurrency-control" min="1" max="10" step="1" value="3" style="width: 100px;">
+                    <span id="concurrency-value">3</span>
                 </div>
             </div>
             <button class="engine-button" id="preview-btn">Preview Voice</button>
@@ -495,7 +495,7 @@ const state = {
   serverOnline: false,
   kokoroReady: false,
   currentAudio: null,
-  playAllActive: false
+  concurrency: 3,
 };
 
 async function checkServer() {
@@ -701,7 +701,7 @@ const split = splitTextIntoBatches(text, maxChars);
 }
 
 async function processQueue() {
-  const concurrency = state.activeEngine === 'edge_tts' ? 3 : 2;
+  const concurrency = state.activeEngine === 'edge_tts' ? state.concurrency : 2;
   const pending = () => state.batches.filter(b => b.status === 'pending');
   while (pending().length) {
     const chunk = pending().slice(0, concurrency);
@@ -892,6 +892,17 @@ document.querySelectorAll('.engine-button').forEach(b => b.addEventListener('cli
 const speedInput = document.getElementById('speed-input');
 const speedValue = document.getElementById('speed-value');
 if (speedInput) speedInput.addEventListener('input', () => { speedValue.textContent = parseFloat(speedInput.value).toFixed(1) + 'x'; });
+
+const concurrencyInput = document.getElementById('concurrency-control');
+const concurrencyValue = document.getElementById('concurrency-value');
+if (concurrencyInput) {
+  concurrencyInput.addEventListener('input', () => {
+    state.concurrency = parseInt(concurrencyInput.value);
+    concurrencyValue.textContent = concurrencyInput.value;
+  });
+  state.concurrency = parseInt(concurrencyInput.value);
+  concurrencyValue.textContent = concurrencyInput.value;
+}
 
 document.getElementById('text-input').addEventListener('input', updateCharCounter);
 document.getElementById('generate-btn').addEventListener('click', generateSpeech);
